@@ -13,15 +13,14 @@ permissions:
   contents: write # only to commit ux7/state.json
 
 concurrency:
-  # One scheduled run at a time, with the next one waiting its turn, so checks don't overlap.
-  # Manual tests get their own group, so they start right away.
+  # One scheduled run at a time, so two runs never race to save state.json.
   group: ux7-monitor-${{ github.event_name }}
   cancel-in-progress: false
 
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v6
         with:
@@ -38,9 +37,6 @@ jobs:
           STATE_FILE: ux7/state.json
           PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
           PUSHOVER_USER: ${{ secrets.PUSHOVER_USER }}
-          GITHUB_TOKEN: ${{ github.token }}
-          # Optional repository variable. See WATCH_MINUTES in the README.
-          WATCH_MINUTES: ${{ vars.WATCH_MINUTES }}
 
       - name: Save state
         if: always() && github.event_name == 'schedule'

@@ -12,8 +12,6 @@ const STATE_FILE = env.STATE_FILE ?? "state.json";
 const TIME_ZONE = "America/New_York";
 const OPEN_HOUR = 7; // 7 AM
 const CLOSE_HOUR = 23; // 11 PM
-const CHECK_EVERY_MS = Number(env.CHECK_EVERY_MS ?? 5 * 60_000);
-const PUBLIC_REPO_WATCH_MINUTES = 50; // must stay under timeout-minutes in the workflow
 const FAILURES_BEFORE_WARNING = 3;
 const REPEAT_WARNING_MS = 24 * 3_600_000;
 const HEARTBEAT_MS = 30 * 24 * 3_600_000; // commit at least monthly: GitHub stops idle schedules at 60 days
@@ -193,22 +191,6 @@ export function isOpen(now: Date): boolean {
   return hour >= OPEN_HOUR && hour < CLOSE_HOUR;
 }
 
-/** 50 minutes on a public repo, where runners are free. One check per run anywhere else. */
-async function watchMinutes(): Promise<number> {
-  const set = Number(env.WATCH_MINUTES);
-  if (env.WATCH_MINUTES && set >= 0) return set;
-  if (!env.GITHUB_REPOSITORY) return 0;
-  try {
-    const res = await fetch(`${env.GITHUB_API_URL ?? "https://api.github.com"}/repos/${env.GITHUB_REPOSITORY}`, {
-      headers: { authorization: `Bearer ${env.GITHUB_TOKEN}` },
-      signal: AbortSignal.timeout(10_000),
-    });
-    return ((await res.json()) as Json).private === false ? PUBLIC_REPO_WATCH_MINUTES : 0;
-  } catch {
-    return 0;
-  }
-}
-
 const readStock = () => fetchStock().catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
@@ -221,48 +203,37 @@ async function manualTest(): Promise<void> {
   if (failed) process.exitCode = 1;
 }
 
-async function watch(): Promise<void> {
+async function scheduledCheck(): Promise<void> {
+  const now = new Date();
+  if (!isOpen(now) && !env.IGNORE_HOURS) return console.log("Outside 7 AM to 11 PM Eastern, skipping.");
+
   let state = emptyState();
   try {
     state = { ...state, ...JSON.parse(await readFile(STATE_FILE, "utf8")) };
   } catch {
     console.log("No saved state yet, starting fresh.");
   }
-  const until = Date.now() + (await watchMinutes()) * 60_000;
 
-  for (;;) {
-    const now = new Date();
-    if (!isOpen(now) && !env.IGNORE_HOURS) return console.log("Outside 7 AM to 11 PM Eastern, stopping.");
+  const result = await readStock();
+  if (result instanceof Error) console.log(`::warning::${result.message}`);
+  else console.log(describe(result));
 
-    const result = await readStock();
-    if (result instanceof Error) console.log(`::warning::${result.message}`);
-    else console.log(`${now.toISOString()} ${describe(result)}`);
+  const { push, next } = decide(state, result, now);
+  if (push) {
+    // If the push fails this throws, the state isn't saved, and the next run tries again.
+    await sendPush(push);
+    console.log(`Sent: ${push.title}`);
+    if (result instanceof Error) process.exitCode = 1; // red run, once per warning
+  }
 
-    const { push, next } = decide(state, result, now);
-    try {
-      if (push) {
-        await sendPush(push);
-        console.log(`Sent: ${push.title}`);
-        if (result instanceof Error) process.exitCode = 1; // red run, once per warning
-      }
-      // Advance only after the push went out, so a failed push is tried again at the next check.
-      const { savedAt, ...before } = state;
-      const { savedAt: _, ...after } = next;
-      const stale = !savedAt || now.getTime() - Date.parse(savedAt) >= HEARTBEAT_MS;
-      if (stale || JSON.stringify(before) !== JSON.stringify(after)) {
-        state = { ...next, savedAt: now.toISOString() };
-        await writeFile(STATE_FILE, JSON.stringify(state, null, 2) + "\n");
-      }
-    } catch (err) {
-      console.log(`::error::${(err as Error).message}`);
-      process.exitCode = 1;
-    }
-
-    if (Date.now() + CHECK_EVERY_MS > until) return;
-    await sleep(CHECK_EVERY_MS);
+  const { savedAt, ...before } = state;
+  const { savedAt: _, ...after } = next;
+  const stale = !savedAt || now.getTime() - Date.parse(savedAt) >= HEARTBEAT_MS;
+  if (stale || JSON.stringify(before) !== JSON.stringify(after)) {
+    await writeFile(STATE_FILE, JSON.stringify({ ...next, savedAt: now.toISOString() }, null, 2) + "\n");
   }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  await (env.GITHUB_EVENT_NAME === "workflow_dispatch" ? manualTest() : watch());
+  await (env.GITHUB_EVENT_NAME === "workflow_dispatch" ? manualTest() : scheduledCheck());
 }

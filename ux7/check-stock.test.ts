@@ -2,7 +2,7 @@
 // The page samples below are built by hand from the store's known field names, not captured from the live page.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -83,7 +83,6 @@ test("whole script against a stub store and a stub Pushover", async (t) => {
   const pages: (string | number)[] = [];
   const pushes: Record<string, unknown>[] = [];
   let pushStatus = 200;
-  let isPrivate = true;
   const server = createServer(async (req, res) => {
     let body = "";
     for await (const chunk of req) body += chunk;
@@ -91,7 +90,6 @@ test("whole script against a stub store and a stub Pushover", async (t) => {
       if (pushStatus === 200) pushes.push(JSON.parse(body));
       return void res.writeHead(pushStatus).end("{}");
     }
-    if (req.url?.startsWith("/repos/")) return void res.end(JSON.stringify({ private: isPrivate }));
     const next = pages.shift() ?? 500;
     if (typeof next === "number") res.writeHead(next).end();
     else res.end(next);
@@ -101,14 +99,12 @@ test("whole script against a stub store and a stub Pushover", async (t) => {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const stateFile = join(await mkdtemp(join(tmpdir(), "ux7-")), "state.json");
 
-  // killAfter stops a run that is meant to keep waiting, and resolves with code null.
-  const run = (extra: Record<string, string> = {}, killAfter?: number) =>
+  const run = (extra: Record<string, string> = {}) =>
     new Promise<{ code: number | null; out: string }>((resolve) => {
       const child = spawn(process.execPath, ["check-stock.ts"], { cwd: import.meta.dirname, env: {
         PATH: process.env.PATH, STORE_URL: `${base}/ux7`, PUSHOVER_URL: `${base}/push`, STATE_FILE: stateFile,
-        GITHUB_API_URL: base, GITHUB_REPOSITORY: "me/repo", GITHUB_EVENT_NAME: "schedule",
+        GITHUB_EVENT_NAME: "schedule",
         PUSHOVER_TOKEN: "t", PUSHOVER_USER: "u", IGNORE_HOURS: "1", RETRY_MS: "1", ...extra } });
-      if (killAfter) setTimeout(() => child.kill(), killAfter);
       let out = "";
       child.stdout.on("data", (d) => (out += d));
       child.stderr.on("data", (d) => (out += d));
@@ -140,24 +136,10 @@ test("whole script against a stub store and a stub Pushover", async (t) => {
   assert.deepEqual([(await run()).code, (await run()).code, (await run()).code], [0, 0, 1]);
   assert.equal(pushes.length, 2);
 
-  // A public repo keeps watching inside one run and catches a restock midway.
-  await writeFile(stateFile, JSON.stringify(emptyState()));
-  isPrivate = false;
-  pages.push(page("SoldOut", "SoldOut"));
-  assert.equal((await run({ CHECK_EVERY_MS: "60000" }, 1500)).code, null, "should still be waiting");
-  isPrivate = true;
-  pages.push(page("SoldOut", "SoldOut"));
-  assert.equal((await run({ CHECK_EVERY_MS: "60000" }, 5000)).code, 0, "a private repo checks once");
-  pages.push(page("SoldOut", "SoldOut"), page("SoldOut", "Available"), page("SoldOut", "Available"));
-  await run({ WATCH_MINUTES: "0.02", CHECK_EVERY_MS: "400" });
-  assert.equal(pushes.length, 3);
-  assert.equal(pushes[2].title, "UX7 in stock: 2-pack");
-  assert.equal(JSON.parse(await readFile(stateFile, "utf8")).inStock.twoPack, true);
-
   // Manual test: always pushes, reports what it read, goes red when the store can't be read.
   pages.push(page("SoldOut", "SoldOut"), 403);
   assert.equal((await run({ GITHUB_EVENT_NAME: "workflow_dispatch" })).code, 0);
-  assert.equal(pushes[3].message, "2-pack: SoldOut, Single unit: SoldOut");
+  assert.equal(pushes[2].message, "2-pack: SoldOut, Single unit: SoldOut");
   assert.equal((await run({ GITHUB_EVENT_NAME: "workflow_dispatch" })).code, 1);
-  assert.equal(pushes[4].title, "UX7 test: store check failed");
+  assert.equal(pushes[3].title, "UX7 test: store check failed");
 });
