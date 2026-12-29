@@ -1,0 +1,54 @@
+name: ux7-monitor
+
+on:
+  schedule:
+    # Every 5 minutes from 7:02 AM to 10:57 PM Eastern, daylight saving included.
+    # Offset from :00 because GitHub delays and drops runs most at the top of the hour.
+    - cron: "2-57/5 7-22 * * *"
+      timezone: "America/New_York"
+  # The "Run workflow" button: checks the store now and always sends a test push.
+  workflow_dispatch:
+
+permissions:
+  contents: write # only to commit ux7/state.json
+
+concurrency:
+  # One scheduled run at a time, with the next one waiting its turn, so checks don't overlap.
+  # Manual tests get their own group, so they start right away.
+  group: ux7-monitor-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          # The branch tip, not the commit that queued this run, so state.json is current.
+          ref: ${{ github.ref_name }}
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+
+      - name: Check stock
+        run: node ux7/check-stock.ts
+        env:
+          STATE_FILE: ux7/state.json
+          PUSHOVER_TOKEN: ${{ secrets.PUSHOVER_TOKEN }}
+          PUSHOVER_USER: ${{ secrets.PUSHOVER_USER }}
+          GITHUB_TOKEN: ${{ github.token }}
+          # Optional repository variable. See WATCH_MINUTES in the README.
+          WATCH_MINUTES: ${{ vars.WATCH_MINUTES }}
+
+      - name: Save state
+        if: always() && github.event_name == 'schedule'
+        run: |
+          git add ux7/state.json 2>/dev/null || exit 0
+          git diff --cached --quiet && exit 0
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "ux7: update stock state"
+          git pull --rebase
+          git push
