@@ -1,9 +1,9 @@
 {
   "inStock": {
     "twoPack": false,
-    "single": false
+    "single": true
   },
   "failures": 0,
   "warnedAt": null,
-  "savedAt": "2026-12-30T01:36:20.276Z"
+  "savedAt": "2026-12-31T00:33:49.004Z"
 }
